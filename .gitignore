@@ -1,0 +1,11 @@
+data/*
+!data/.gitkeep
+backups/
+__pycache__/
+*.db
+*.db-*
+*.jsonl
+*.log
+.env
+phone_pack.html
+.fastembed_cache/

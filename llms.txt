@@ -1,0 +1,14 @@
+# Ultimate Memory (UMEM)
+> Append-only, hash-chained, never-forget memory for AI agents. Stdlib Python + SQLite, offline. Code/design only — no memory contents. Apache-2.0, by Suraj Singh.
+
+## Entry points
+- umem.py: v1 core store, supersession, hash chain, CLI (remember/recall/audit/status/consolidate)
+- umem2.py: TF-IDF vectors, entity graph, bitemporal facts, RRF recall, Merkle root
+- umem3.py: Apex ranking, slot contradictions, verify gate, context pack
+- gate.py: ingest gate (credential reject, quarantine, PII tag)
+- batch.py: batch writer + fail-closed O(N) audit
+- sync.py: per-origin-chain federation sync
+- capture.py / capture_service.py / sequencer.py: spill-first capture and drain
+- dream.py: propose-only self-improvement probes
+- docs/ARCHITECTURE.md: design and invariants
+- AGENTS.md: instructions for AI coding agents

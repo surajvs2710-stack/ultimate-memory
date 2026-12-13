@@ -1,0 +1,73 @@
+# =====================================================================
+# UMEM Apex — capture drainer: systemd USER unit DRAFT (NOT installed)
+# =====================================================================
+# This single draft file contains TWO units. systemd needs them as two
+# separate files, so when (and only when) a human decides to enable the
+# live capture loop, split this file at the "=====" line into:
+#
+#   ~/.config/systemd/user/umem-capture-drain.service   (part 1)
+#   ~/.config/systemd/user/umem-capture-drain.timer     (part 2)
+#
+# Design choice: timer + oneshot (NOT a long-running service with a
+# sleep loop). The drainer is idempotent and stateless between runs —
+# the watermark lives in the DB (capture_meta) — so a 5-minute timer
+# gives the same "nothing waits more than ~5 min to become a fact"
+# behaviour with no daemon to supervise, no restart policy to tune,
+# and a clean journal history of every run. A loop service would only
+# add failure modes.
+#
+# Reboot survival: user units start at login; to have the timer run
+# even when Alice is not logged in (and start at boot), enable linger
+# ONCE:   loginctl enable-linger $USER
+# Linger is what makes this survive reboots end-to-end.
+#
+# Enable commands (run by a human, deliberately NOT done by the agent):
+#   mkdir -p ~/.config/systemd/user
+#   # split this draft into the two files named above, then:
+#   systemctl --user daemon-reload
+#   loginctl enable-linger $USER
+#   systemctl --user enable --now umem-capture-drain.timer
+# Check on it:
+#   systemctl --user status umem-capture-drain.timer
+#   systemctl --user list-timers umem-capture-drain.timer
+#   journalctl --user -u umem-capture-drain.service -n 50
+# Stop / disable:
+#   systemctl --user disable --now umem-capture-drain.timer
+#
+# What one run does: capture_service.py drain — drains every new event
+# from data/capture_spill.jsonl into data/umem.db via capture.drain()
+# (one transaction, watermark advances only on commit; +0 on re-runs).
+# =====================================================================
+
+# ---------------------------------------------------------------------
+# PART 1 -> ~/.config/systemd/user/umem-capture-drain.service
+# ---------------------------------------------------------------------
+[Unit]
+Description=UMEM Apex capture drainer (spill -> umem.db facts)
+After=network.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/path/to/ultimate-memory
+ExecStart=/usr/bin/python3 /path/to/ultimate-memory/capture_service.py drain
+# The drain is a local file/SQLite job: no network, no privileges.
+NoNewPrivileges=true
+PrivateTmp=true
+
+# (No [Install] section: this oneshot is started by the timer below,
+#  never enabled directly.)
+
+# =====================================================================
+# PART 2 -> ~/.config/systemd/user/umem-capture-drain.timer
+# =====================================================================
+[Unit]
+Description=Run UMEM Apex capture drainer every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Persistent=true
+Unit=umem-capture-drain.service
+
+[Install]
+WantedBy=timers.target

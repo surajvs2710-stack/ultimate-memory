@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""umem-capture — spill-first capture CLI for UMEM Apex v3.
+
+Usage:
+  umem-capture <kind> <text> [--priority P0..P3] [--spill PATH]
+  umem-capture drain [--spill PATH] [--db PATH]
+  umem-capture verify-chain [--spill PATH]
+  umem-capture gaps <expected_ids.txt> [--spill PATH]
+
+Defaults: spill = ./data/spill.jsonl
+          db    = ./data/umem.db   (drain only)
+
+capture appends ONE hash-chained JSON line (single O_APPEND write) and
+prints the event_id. It never touches the DB.
+drain converts new spill events to facts via UMEM.remember in ONE batch
+transaction (see capture.drain).
+"""
+import argparse
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.expanduser("."))
+import capture as cap  # noqa: E402
+
+BASE = os.path.expanduser("./data")
+DEFAULT_SPILL = os.path.join(BASE, "spill.jsonl")
+DEFAULT_DB = os.path.join(BASE, "umem.db")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="umem-capture")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    pc = sub.add_parser("capture")
+    pc.add_argument("kind")
+    pc.add_argument("text")
+    pc.add_argument("--priority", default=None, choices=list(cap.PRIORITIES))
+    pc.add_argument("--spill", default=DEFAULT_SPILL)
+    pc.add_argument("--category", default=None)
+    pc.add_argument("--importance", type=int, default=None)
+
+    pd = sub.add_parser("drain")
+    pd.add_argument("--spill", default=DEFAULT_SPILL)
+    pd.add_argument("--db", default=DEFAULT_DB)
+
+    pv = sub.add_parser("verify-chain")
+    pv.add_argument("--spill", default=DEFAULT_SPILL)
+
+    pg = sub.add_parser("gaps")
+    pg.add_argument("expected")
+    pg.add_argument("--spill", default=DEFAULT_SPILL)
+
+    pr = sub.add_parser("replay")
+    pr.add_argument("--spill", default=DEFAULT_SPILL)
+    pr.add_argument("--scratch", required=True)
+    pr.add_argument("--target", default=None)
+
+    a = p.parse_args(argv)
+
+    if a.cmd == "capture":
+        payload = {"content": a.text}
+        if a.category:
+            payload["category"] = a.category
+        if a.importance is not None:
+            payload["importance"] = a.importance
+        rec = cap.Capture(a.spill).capture(a.kind, payload, priority=a.priority)
+        print(rec["event_id"])
+        return 0
+
+    if a.cmd == "verify-chain":
+        ok, n, bad = cap.Capture(a.spill).verify_chain()
+        print(json.dumps({"chain_ok": ok, "lines": n, "first_bad_line": bad}))
+        return 0 if ok else 1
+
+    if a.cmd == "gaps":
+        print(json.dumps(cap.gap_audit(a.expected, a.spill), indent=1))
+        return 0
+
+    if a.cmd == "replay":
+        rep = cap.replay_verify(a.spill, a.scratch, target_db=a.target)
+        print(json.dumps(rep, indent=1))
+        return 0
+
+    if a.cmd == "drain":
+        import hashlib
+        import uuid as _uuid
+        from umem import UMEM, now_iso
+        m = UMEM(db=a.db)
+        conn = m.c  # UMEM's own connection; drain wraps one transaction on it
+
+        def remember_fn(c, **kw):
+            # Commit-free twin of UMEM.remember(): UMEM.remember() commits
+            # internally, which would break drain's single-transaction /
+            # watermark-after-commit guarantee, so insert directly here.
+            fid = str(_uuid.uuid4())
+            ts = now_iso()
+            prev = m._last_hash()
+            h = hashlib.sha256(("%s|%s|%s|%s" % (prev, fid, ts, kw["content"])).encode()).hexdigest()
+            imp = max(1, min(10, kw.get("importance", 5)))
+            c.execute(
+                "INSERT INTO facts(id,content,category,importance,source,created_at,supersedes,prev_hash,hash)"
+                " VALUES(?,?,?,?,?,?,?,?,?)",
+                (fid, kw["content"], kw.get("category", "fact"), imp,
+                 kw.get("source", "capture"), ts, None, prev, h))
+            c.execute(
+                "INSERT INTO events(id,kind,detail,created_at,hash) VALUES(?,?,?,?,?)",
+                (str(_uuid.uuid4()), "remember",
+                 json.dumps({"fact": fid, "supersedes": None}), ts, h))
+            return fid
+
+        stats = cap.drain(a.spill, conn, remember_fn)
+        print(json.dumps(stats, indent=1))
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
